@@ -54,7 +54,8 @@ void CefPlugin::Initialize(std::unique_ptr<IPlatformBridge> bridge, uint16_t lis
 			{
 				sessions_->UpdateAllKcpInstances(now_ms);
 				this->ProcessFileTransfers();
-			});
+			},
+			options.bind_ip);
 
 		sessions_->SetSender(
 			[this](const asio::ip::udp::endpoint& addr, const char* data, int len)
@@ -69,13 +70,22 @@ void CefPlugin::Initialize(std::unique_ptr<IPlatformBridge> bridge, uint16_t lis
 
 		io_context_.restart();
 
-		network_thread_ = std::thread([this]() {
-			io_context_.run();
-		});
+		if (options.external_poll)
+		{
+			work_guard_.emplace(asio::make_work_guard(io_context_));
+		}
+		else
+		{
+			network_thread_ = std::thread([this]() {
+				io_context_.run();
+			});
+		}
 
 		running_ = true;
 
-		LOG_INFO("Network Server started successfully on port %d.", (int)port);
+		LOG_INFO("Network Server started successfully on %s:%d.",
+			options.bind_ip.empty() ? "0.0.0.0" : options.bind_ip.c_str(),
+			(int)port);
 	}
 	catch (const std::exception& e)
 	{
@@ -103,6 +113,7 @@ void CefPlugin::Shutdown()
         security_.reset();
     }
 
+    work_guard_.reset();
     io_context_.stop();
 
     if (network_thread_.joinable()) {
@@ -116,6 +127,23 @@ void CefPlugin::Shutdown()
 
     logging::SetLogger(nullptr);
     bridge_.reset();
+}
+
+void CefPlugin::Poll()
+{
+    if (!running_)
+        return;
+
+    try
+    {
+        for (int i = 0; i < 512 && io_context_.poll_one() > 0; ++i)
+        {
+        }
+    }
+    catch (const std::exception& e)
+    {
+        LOG_ERROR("Network poll failed: %s", e.what());
+    }
 }
 
 void CefPlugin::OnPlayerConnect(int playerid)
@@ -904,14 +932,14 @@ void CefPlugin::HandleClientEvent(int playerid, const ClientEmitEventPacket& pay
     const auto& reg = it->second;
     const auto& signature = reg.signature;
 
-    if (signature.size() != payload.args.size())
+    if (payload.args.size() < signature.size())
     {
-        LOG_WARN("Argument count mismatch for event '%s' (callback '%s'). Expected %zu, got %zu.",
+        LOG_WARN("Argument count mismatch for event '%s' (callback '%s'). Expected at least %zu, got %zu.",
             payload.name.c_str(), reg.callback.c_str(), signature.size(), payload.args.size());
         return;
     }
 
-    for (size_t i = 0; i < payload.args.size(); ++i)
+    for (size_t i = 0; i < signature.size(); ++i)
     {
         const auto& arg = payload.args[i];
         const auto expected = signature[i];
@@ -926,10 +954,10 @@ void CefPlugin::HandleClientEvent(int playerid, const ClientEmitEventPacket& pay
     }
 
     std::vector<Argument> final_args;
-    final_args.reserve(2 + payload.args.size());
+    final_args.reserve(2 + signature.size());
     final_args.emplace_back(playerid);
     final_args.emplace_back(payload.browserId);
-    final_args.insert(final_args.end(), payload.args.begin(), payload.args.end());
+    final_args.insert(final_args.end(), payload.args.begin(), payload.args.begin() + signature.size());
 
     bridge_->CallPawnPublic(reg.callback, final_args);
 }

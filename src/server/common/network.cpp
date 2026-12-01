@@ -3,14 +3,35 @@
 
 #include <shared/utils.hpp>
 
+namespace
+{
+    asio::ip::udp::endpoint MakeBindEndpoint(const std::string& bind_ip, unsigned short port)
+    {
+        if (!bind_ip.empty() && bind_ip != "0.0.0.0")
+        {
+            std::error_code ec;
+            auto addr = asio::ip::make_address_v4(bind_ip, ec);
+            if (!ec)
+            {
+                return asio::ip::udp::endpoint(addr, port);
+            }
+            LOG_WARN("[Network] Invalid bind IP '%s': %s. Falling back to 0.0.0.0.",
+                bind_ip.c_str(), ec.message().c_str());
+        }
+
+        return asio::ip::udp::endpoint(asio::ip::udp::v4(), port);
+    }
+}
+
 NetworkServer::NetworkServer(unsigned short port,
                              asio::io_context& context,
                              PacketHandler handler,
-                             KcpTickHandler kcp_tick_handler)
+                             KcpTickHandler kcp_tick_handler,
+                             const std::string& bind_ip)
     : handler_(std::move(handler)),
       kcp_tick_handler_(std::move(kcp_tick_handler)),
       io_context_(context),
-      socket_(io_context_, asio::ip::udp::endpoint(asio::ip::udp::v4(), port)),
+      socket_(io_context_, MakeBindEndpoint(bind_ip, port)),
       kcp_update_timer_(context)
 {
 }

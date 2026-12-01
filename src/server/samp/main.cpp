@@ -75,7 +75,16 @@ namespace
 
 PLUGIN_EXPORT unsigned int PLUGIN_CALL Supports()
 {
-    return sampgdk::Supports() | SUPPORTS_VERSION | SUPPORTS_AMX_NATIVES;
+    return sampgdk::Supports() | SUPPORTS_VERSION | SUPPORTS_AMX_NATIVES | SUPPORTS_PROCESS_TICK;
+}
+
+PLUGIN_EXPORT void PLUGIN_CALL ProcessTick()
+{
+    sampgdk::ProcessTick();
+    if (plugin_)
+    {
+        plugin_->Poll();
+    }
 }
 
 PLUGIN_EXPORT bool PLUGIN_CALL Load(void** ppData)
@@ -112,6 +121,8 @@ PLUGIN_EXPORT bool PLUGIN_CALL Load(void** ppData)
     options.master_resource_key = master_key;
     options.resources_loader_mode = resource_loader_mode;
     options.resources_loader_dialog_id = resource_download_dialog_id;
+    options.bind_ip = config.GetString("bind", "");
+    options.external_poll = true;
 
     auto bridge = CreateSampPlatformBridge();
     plugin_->Initialize(std::move(bridge), cef_network_port, options);

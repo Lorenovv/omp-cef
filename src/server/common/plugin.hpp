@@ -2,6 +2,7 @@
 
 #include <asio.hpp>
 #include <memory>
+#include <optional>
 #include <shared/packet.hpp>
 #include <unordered_map>
 
@@ -20,6 +21,8 @@ struct CefPluginOptions
 	std::vector<uint8_t> master_resource_key = {};
 	ResourceLoaderUiMode resources_loader_mode = ResourceLoaderUiMode::Cef;
 	int resources_loader_dialog_id = ResourceDownloadDialogManager::DefaultDialogId;
+	std::string bind_ip = "";
+	bool external_poll = false;
 };
 
 struct RegisteredEvent
@@ -48,6 +51,7 @@ public:
 
 	void Initialize(std::unique_ptr<IPlatformBridge> bridge, uint16_t listen_port, const CefPluginOptions& options);
 	void Shutdown();
+	void Poll();
 
 	void OnPlayerConnect(int playerid);
 	void OnPlayerClientInit(int playerid);
@@ -107,6 +111,7 @@ private:
 	std::unordered_map<int, PlayerUiState> player_ui_states_;
 
 	asio::io_context io_context_;
+	std::optional<asio::executor_work_guard<asio::io_context::executor_type>> work_guard_;
 	asio::steady_timer transfer_timer_{ io_context_ };
 	std::unique_ptr<NetworkServer> network_server_;
 	std::thread network_thread_;
