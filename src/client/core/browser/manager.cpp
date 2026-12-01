@@ -1647,6 +1647,9 @@ void BrowserManager::FocusBrowser(int browserId, bool focus)
     }
     else
     {
+        if (saved_focus_before_pause_ == browserId)
+            saved_focus_before_pause_ = -1;
+
         if (focusedBrowserId_ != browserId)
             return;
 
@@ -1753,6 +1756,11 @@ void BrowserManager::ExitGame()
 
 void BrowserManager::SetEscapeMenuMode(EscapeMenuMode mode)
 {
+    if (mode != EscapeMenuMode::Custom)
+    {
+        saved_focus_before_pause_ = -1;
+    }
+
     const EscapeMenuMode previous = escape_menu_.SetMode(mode);
     const EscapeMenuMode current = escape_menu_.GetMode();
 
@@ -1823,7 +1831,7 @@ void BrowserManager::EmitCustomEscapeMenuVisibility()
         const int restore_id = saved_focus_before_pause_;
         saved_focus_before_pause_ = -1;
 
-        if (restore_id != -1 && browsers_.count(restore_id))
+        if (escape_menu_.GetMode() == EscapeMenuMode::Custom && restore_id != -1 && browsers_.count(restore_id))
         {
             FocusBrowser(restore_id, true);
         }
