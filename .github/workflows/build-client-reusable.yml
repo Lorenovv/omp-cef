@@ -28,6 +28,15 @@ jobs:
             ${{ env.VCPKG_ROOT }}
           key: vcpkg-client-${{ runner.os }}-x86-${{ inputs.build-type }}-${{ hashFiles('vcpkg.json') }}
 
+      - name: Setup CMake 3.31.6 (avoid CMake 4.5 LZX tar bug with directxsdk)
+        shell: pwsh
+        run: |
+          $url = 'https://github.com/Kitware/CMake/releases/download/v3.31.6/cmake-3.31.6-windows-x86_64.zip'
+          Invoke-WebRequest -Uri $url -OutFile "$env:TEMP\cmake.zip"
+          Expand-Archive -Path "$env:TEMP\cmake.zip" -DestinationPath 'C:\cmake331' -Force
+          $bin = 'C:\cmake331\cmake-3.31.6-windows-x86_64\bin'
+          echo $bin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
       - name: Bootstrap vcpkg
         shell: pwsh
         run: |
