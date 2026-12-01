@@ -238,13 +238,21 @@ public:
         }
         else if (name == "set_focus")
         {
-            if (arguments.size() < 1 || !arguments[0]->IsBool())
+            bool hasFocus = false;
+            if (arguments.size() >= 1)
             {
-                exception = "Invalid arguments to cef.set_focus(hasFocus: boolean)";
-                return true;
+                if (arguments[0]->IsBool())
+                    hasFocus = arguments[0]->GetBoolValue();
+                else if (arguments[0]->IsInt())
+                    hasFocus = arguments[0]->GetIntValue() != 0;
+                else if (arguments[0]->IsDouble())
+                    hasFocus = arguments[0]->GetDoubleValue() != 0.0;
+                else if (!arguments[0]->IsUndefined() && !arguments[0]->IsNull())
+                {
+                    exception = "Invalid arguments to cef.set_focus(hasFocus: boolean)";
+                    return true;
+                }
             }
-
-            const bool hasFocus = arguments[0]->GetBoolValue();
 
             CefRefPtr<CefProcessMessage> msg = CefProcessMessage::Create("cef_set_focus");
             CefRefPtr<CefListValue> list = msg->GetArgumentList();

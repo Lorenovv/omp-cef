@@ -378,6 +378,15 @@ void BrowserClient::OnAudioStreamError(CefRefPtr<CefBrowser> /*browser*/, const 
     audio_.RemoveStream(browserId_);
 }
 
+void BrowserClient::OnBeforeContextMenu(CefRefPtr<CefBrowser> /*browser*/,
+                                        CefRefPtr<CefFrame> /*frame*/,
+                                        CefRefPtr<CefContextMenuParams> /*params*/,
+                                        CefRefPtr<CefMenuModel> model)
+{
+    if (model)
+        model->Clear();
+}
+
 bool BrowserClient::OnConsoleMessage(CefRefPtr<CefBrowser> browser,
                                      cef_log_severity_t level,
                                      const CefString& message,

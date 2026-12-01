@@ -1,6 +1,7 @@
 #pragma once
 
 #include "include/cef_client.h"
+#include "include/cef_context_menu_handler.h"
 #include "include/cef_render_handler.h"
 #include "include/cef_audio_handler.h"
 
@@ -16,7 +17,8 @@ class BrowserClient : public CefClient,
     public CefDisplayHandler,
     public CefResourceRequestHandler,
     public CefRequestHandler,
-    public CefAudioHandler
+    public CefAudioHandler,
+    public CefContextMenuHandler
  {
 
 public:
@@ -29,6 +31,7 @@ public:
     CefRefPtr<CefRenderHandler> GetRenderHandler() override { return this; }
     CefRefPtr<CefDisplayHandler> GetDisplayHandler() override { return this; }
     CefRefPtr<CefAudioHandler>  GetAudioHandler()  override { return this; }
+    CefRefPtr<CefContextMenuHandler> GetContextMenuHandler() override { return this; }
     bool OnProcessMessageReceived(CefRefPtr<CefBrowser> browser,
         CefRefPtr<CefFrame> frame,
         CefProcessId source_process,
@@ -84,6 +87,12 @@ public:
                      const CefString& message,
                      const CefString& source,
                      int line) override;
+
+    // CefContextMenuHandler overrides
+    void OnBeforeContextMenu(CefRefPtr<CefBrowser> browser,
+                             CefRefPtr<CefFrame> frame,
+                             CefRefPtr<CefContextMenuParams> params,
+                             CefRefPtr<CefMenuModel> model) override;
 
 private:
     int browserId_;
