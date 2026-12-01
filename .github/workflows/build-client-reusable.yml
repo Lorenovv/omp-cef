@@ -46,7 +46,11 @@ jobs:
           }
           cd "${{ env.VCPKG_ROOT }}"
           git checkout $baseline
-          .\bootstrap-vcpkg.bat
+          if ($env:VCPKG_INSTALLATION_ROOT -and (Test-Path "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe")) {
+            Copy-Item "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe" "${{ env.VCPKG_ROOT }}\vcpkg.exe" -Force
+          } else {
+            .\bootstrap-vcpkg.bat -disableMetrics
+          }
 
       - name: Restore CEF cache
         uses: ./.github/actions/setup-cef
