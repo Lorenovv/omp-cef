@@ -219,6 +219,7 @@ private:
     void ClearPendingPaint(int id);
     void RestoreBrowserTextures();
     void RequestVisibleBrowsersRepaint();
+    void NotifyBrowserViewReady(int id);
     void SendExternalBeginFrames();
     void DispatchExternalBeginFramesOnUi();
 

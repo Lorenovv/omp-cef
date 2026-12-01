@@ -146,11 +146,7 @@ void App::FlushPendingIfReady()
         for (const auto& emit : pending_emits_)
         {
             auto* browser = browser_.GetBrowserInstance(emit.browserId);
-            if (browser)
-            {
-				SendEmitToBrowser(browser_, emit.browserId, emit.eventName, emit.args);  
-            }
-            else
+            if (!browser || !SendEmitToBrowser(browser_, emit.browserId, emit.eventName, emit.args))
             {
                 remaining.push_back(emit);
             }

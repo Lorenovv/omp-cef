@@ -652,6 +652,27 @@ void BrowserManager::CreateBrowserInternal(
     instance->client = BrowserClient::Create(id, *this, audio_, focus_, network_);
     instance->controls_chat_input = controls_chat;
 
+    // Seed initial view dimensions on the UI thread immediately so GetViewRect
+    // does not report 1x1 before the main thread executes inst->view.Create().
+    int seed_width = static_cast<int>(width);
+    int seed_height = static_cast<int>(height);
+    if (seed_width <= 0 || seed_height <= 0)
+    {
+        float screen_width = 0.0f;
+        float screen_height = 0.0f;
+        if (RenderManager::Instance().GetScreenSize(screen_width, screen_height))
+        {
+            seed_width = static_cast<int>(screen_width);
+            seed_height = static_cast<int>(screen_height);
+        }
+        else
+        {
+            seed_width = 1280;
+            seed_height = 720;
+        }
+    }
+    instance->view.SetInitialDimensions(std::max(1, seed_width), std::max(1, seed_height));
+
     browsers_[id] = std::move(instance);
 
     gta_.PostToMainThread([this, id, width, height]() {
@@ -694,6 +715,8 @@ void BrowserManager::CreateBrowserInternal(
         browser_width = std::clamp(browser_width, 1, maxTextureWidth);
         browser_height = std::clamp(browser_height, 1, maxTextureHeight);
         inst->view.Create(browser_width, browser_height);
+
+        CefPostTask(TID_UI, base::BindOnce(&BrowserManager::NotifyBrowserViewReady, base::Unretained(this), id));
     });
 
     if (focused)
@@ -732,15 +755,16 @@ void BrowserManager::CreateWorldBrowserInternal(
         return;
     }
 
+    const int browser_width = std::clamp((int)width, 1, 1024);
+    const int browser_height = std::clamp((int)height, 1, 1024);
+
     auto instance = std::make_unique<BrowserInstance>(id);
     instance->mode = RenderMode::WorldObject3D;
     instance->url = url;
     instance->textureName = textureName;
     instance->client = BrowserClient::Create(id, *this, audio_, focus_, network_);
+    instance->view.SetInitialDimensions(browser_width, browser_height);
     browsers_[id] = std::move(instance);
-
-    const int browser_width = std::clamp((int)width, 1, 1024);
-    const int browser_height = std::clamp((int)height, 1, 1024);
 
     gta_.PostToMainThread([this, id, textureName, browser_width, browser_height]() {
         auto* inst = GetBrowserInstance(id);
@@ -752,6 +776,8 @@ void BrowserManager::CreateWorldBrowserInternal(
         worldRenderers_[id] = std::make_unique<WorldRenderer>(textureName, (float)browser_width, (float)browser_height);
         inst->view.Initialize(device);
         inst->view.Create(browser_width, browser_height);
+
+        CefPostTask(TID_UI, base::BindOnce(&BrowserManager::NotifyBrowserViewReady, base::Unretained(this), id));
     });
 
     // Prepare audio stream but keep it muted until attached to a world entity
@@ -807,6 +833,7 @@ void BrowserManager::CreateWorld2DBrowserInternal(
     instance->world2d.offsetZ = offsetZ;
     instance->world2d.pivotX = pivotX;
     instance->world2d.pivotY = pivotY;
+    instance->view.SetInitialDimensions(std::clamp((int)width, 1, 1024), std::clamp((int)height, 1, 1024));
     browsers_[id] = std::move(instance);
 
     gta_.PostToMainThread([this, id, width, height]() {
@@ -821,6 +848,8 @@ void BrowserManager::CreateWorld2DBrowserInternal(
         int bw = std::clamp((int)width, 1, 1024);
         int bh = std::clamp((int)height, 1, 1024);
         inst->view.Create(bw, bh);
+
+        CefPostTask(TID_UI, base::BindOnce(&BrowserManager::NotifyBrowserViewReady, base::Unretained(this), id));
     });
 
     CefWindowInfo windowInfo;
@@ -1231,6 +1260,29 @@ void BrowserManager::RequestVisibleBrowsersRepaint()
     }
 }
 
+void BrowserManager::NotifyBrowserViewReady(int id)
+{
+    if (is_shutting_down_.load(std::memory_order_acquire))
+        return;
+
+    if (!CefCurrentlyOn(TID_UI))
+    {
+        CefPostTask(TID_UI, base::BindOnce(&BrowserManager::NotifyBrowserViewReady, base::Unretained(this), id));
+        return;
+    }
+
+    auto* instance = GetBrowserInstance(id);
+    if (!instance || !instance->visible || !instance->browser || !instance->browser->IsValid())
+        return;
+
+    if (auto host = instance->browser->GetHost())
+    {
+        host->WasHidden(false);
+        host->WasResized();
+        host->Invalidate(PET_VIEW);
+    }
+}
+
 void BrowserManager::RequestTextureClear(int id)
 {
     if (auto* instance = GetBrowserInstance(id))
@@ -1418,7 +1470,15 @@ bool BrowserManager::RenderAll()
         }
         else
         {
-            inst->view.UpdateTexture(pending_paint.pixels.data(), dirty_rects, dirty_rect_count);
+            const auto view_rect = inst->view.rect();
+            if (pending_paint.width == view_rect.width && pending_paint.height == view_rect.height)
+            {
+                inst->view.UpdateTexture(pending_paint.pixels.data(), dirty_rects, dirty_rect_count);
+            }
+            else
+            {
+                CefPostTask(TID_UI, base::BindOnce(&BrowserManager::NotifyBrowserViewReady, base::Unretained(this), id));
+            }
         }
 
         pending_paint.ready = false;
