@@ -9,7 +9,7 @@ on:
 
 jobs:
   build-client:
-    runs-on: windows-latest
+    runs-on: windows-2022
 
     env:
       VCPKG_ROOT: ${{ github.workspace }}\vcpkg
@@ -26,15 +26,23 @@ jobs:
             C:\Users\runneradmin\AppData\Local\vcpkg\archives
             ${{ github.workspace }}\vcpkg_installed
             ${{ env.VCPKG_ROOT }}
-          key: vcpkg-client-${{ runner.os }}-x86-${{ inputs.build-type }}-${{ hashFiles('vcpkg.json') }}
+          key: vcpkg-client-win2022-x86-${{ inputs.build-type }}-${{ hashFiles('vcpkg.json') }}
 
       - name: Bootstrap vcpkg
-        if: steps.cache-vcpkg.outputs.cache-hit != 'true'
         shell: pwsh
         run: |
-          git clone https://github.com/microsoft/vcpkg.git "${{ env.VCPKG_ROOT }}"
+          $baseline = (Get-Content vcpkg.json -Raw | ConvertFrom-Json).'builtin-baseline'
+          if (-not (Test-Path "${{ env.VCPKG_ROOT }}\.git")) {
+            git clone https://github.com/microsoft/vcpkg.git "${{ env.VCPKG_ROOT }}"
+          }
           cd "${{ env.VCPKG_ROOT }}"
-          .\bootstrap-vcpkg.bat
+          git checkout $baseline
+          for ($i = 0; $i -lt 4; $i++) {
+            .\bootstrap-vcpkg.bat -disableMetrics
+            if ($LASTEXITCODE -eq 0) { break }
+            Start-Sleep -Seconds 5
+          }
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Restore CEF cache
         uses: ./.github/actions/setup-cef
