@@ -85,6 +85,17 @@ namespace
         return (hMod == hD3D9);
     }
 
+    bool HasSystemD3D9DeviceVtable(void** vt) noexcept
+    {
+        // All four hooked slots must belong to system d3d9.dll; checking only
+        // Present can accept a false-positive pointer inside a proxy struct.
+        return vt &&
+            IsSystemD3D9Address(vt[16]) &&
+            IsSystemD3D9Address(vt[17]) &&
+            IsSystemD3D9Address(vt[41]) &&
+            IsSystemD3D9Address(vt[42]);
+    }
+
 
 
     HWND CreateDummyWindow()
@@ -356,7 +367,7 @@ IDirect3DDevice9* RenderManager::UnwrapToSystemD3D9Device(IDirect3DDevice9* dev)
     void** vt = *reinterpret_cast<void***>(dev);
     if (vt && IsReadablePointer(vt, sizeof(void*) * 64))
     {
-        if (IsSystemD3D9Address(vt[idxPresent]))
+        if (HasSystemD3D9DeviceVtable(vt))
             return dev;
     }
 
@@ -381,18 +392,18 @@ IDirect3DDevice9* RenderManager::UnwrapToSystemD3D9Device(IDirect3DDevice9* dev)
             continue;
 
         uintptr_t* fields = reinterpret_cast<uintptr_t*>(current);
-        // Scan first 64 DWORDs of the object for child pointers
+        // Scan first 64 DWORDs of the object for aligned child COM pointers
         for (size_t i = 1; i < 64; ++i)
         {
             const uintptr_t candidate = fields[i];
             if (candidate > 0x10000 && candidate < 0x7FFF0000 &&
+                (candidate & (sizeof(void*) - 1)) == 0 &&
                 IsReadablePointer(reinterpret_cast<void*>(candidate), sizeof(void*)))
             {
                 void** candidateVt = *reinterpret_cast<void***>(candidate);
                 if (candidateVt && IsReadablePointer(candidateVt, sizeof(void*) * 64))
                 {
-                    void* presentFn = candidateVt[idxPresent];
-                    if (IsSystemD3D9Address(presentFn))
+                    if (HasSystemD3D9DeviceVtable(candidateVt))
                     {
                         LOG_INFO("[D3D9] Unwrapped device from proxy {} to real d3d9.dll device at {}",
                             static_cast<void*>(current), reinterpret_cast<void*>(candidate));
@@ -437,19 +448,12 @@ bool RenderManager::TryInstallSystemHooks() noexcept
                 return true;
             }
         }
-        else if (::GetModuleHandleA("enbseries.asi") == nullptr)
-        {
-            // Without ENB, gameDevice can be hooked directly as fallback
-            EnsureDeviceHooksInstalled(gameDevice);
-            if (device_hooks_installed_)
-            {
-                LOG_INFO("[D3D9] Deferred system hooks installed from live game device (0xC97C28).");
-                return true;
-            }
-        }
     }
 
-    // 2. Try creating dummy device (safe NULLREF or Direct3DCreate9Ex)
+    // 2. Try creating dummy device (safe NULLREF or Direct3DCreate9Ex) BEFORE falling
+    // back to gameDevice. ASI wrappers like SAMPGraphicRestore.asi hook 0xC97C28
+    // above SA-MP's 3D label / overlay rendering; hooking the dummy-resolved
+    // system d3d9.dll methods keeps CEF at the bottom of Present.
     IDirect3DDevice9* dummy{};
     if (CreateDummyDevice(&dummy))
     {
@@ -459,6 +463,17 @@ bool RenderManager::TryInstallSystemHooks() noexcept
         if (device_hooks_installed_)
         {
             LOG_INFO("[D3D9] Deferred system hooks installed from dummy device.");
+            return true;
+        }
+    }
+
+    // 3. Last-resort fallback when ENB is absent and system d3d9 resolution failed
+    if (gameDevice && IsReadablePointer(gameDevice, sizeof(void*)) && !IsEnbActive())
+    {
+        EnsureDeviceHooksInstalled(gameDevice);
+        if (device_hooks_installed_)
+        {
+            LOG_INFO("[D3D9] Deferred system hooks installed from live game device (0xC97C28).");
             return true;
         }
     }
