@@ -283,6 +283,10 @@ bool BrowserManager::Initialize()
     settings.windowless_rendering_enabled = true;
     settings.persist_session_cookies = true;
     settings.background_color = 0;
+#ifdef NDEBUG
+    settings.command_line_args_disabled = true;
+    settings.remote_debugging_port = 0;
+#endif
 
     int exit_code = CefExecuteProcess(main_args, app.get(), nullptr);
     if (exit_code >= 0)
@@ -1052,6 +1056,13 @@ void BrowserManager::LoadUrl(int id, const std::string& url)
 
 void BrowserManager::SetDevToolsEnabled(int browserId, bool enabled)
 {
+#ifdef NDEBUG
+    if (enabled)
+    {
+        LOG_WARN("[CEF] Ignoring DevTools request for browser {} in Release build.", browserId);
+        return;
+    }
+#endif
     if (!CefCurrentlyOn(TID_UI))
     {
         CefPostTask(TID_UI,

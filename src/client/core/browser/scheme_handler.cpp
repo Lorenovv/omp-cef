@@ -492,6 +492,8 @@ void LocalResourceHandler::GetResponseHeaders(
 
     response->SetMimeType(mime_type_);
     response->SetStatus(200);
+    response->SetHeaderByName("Cache-Control", "no-store, no-cache, must-revalidate", true);
+    response->SetHeaderByName("Pragma", "no-cache", true);
     response_length = static_cast<int64_t>(data_.size());
 }
 

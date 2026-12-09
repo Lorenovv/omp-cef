@@ -107,11 +107,11 @@ PLUGIN_EXPORT bool PLUGIN_CALL Load(void** ppData)
     std::string master_key_str = config.GetString("cef_master_resource_key", "ThisIsA16ByteKey");
 
     std::vector<uint8_t> master_key(master_key_str.begin(), master_key_str.end());
-    if (master_key.size() < 16) 
+    if (master_key.size() < 16)
         master_key.resize(16, 0);
 
-    if (master_key.size() > 16) 
-        master_key.resize(16);
+    if (master_key.size() > 64)
+        master_key.resize(64);
 
     const ResourceLoaderUiMode resource_loader_mode = ReadResourceLoaderMode(config);
     const int resource_download_dialog_id = config.GetInt("cef_resources_loader_dialog_id", ResourceDownloadDialogManager::DefaultDialogId);

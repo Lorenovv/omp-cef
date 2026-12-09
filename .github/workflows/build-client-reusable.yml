@@ -82,8 +82,9 @@ jobs:
           CLIENT_DLL="${BUILD_DIR}/src/client/core/${CFG}/client.dll"
           LOADER_ASI="${BUILD_DIR}/src/client/loader/${CFG}/cef.asi"
           RENDERER_EXE="${BUILD_DIR}/src/client/renderer/${CFG}/Renderer.exe"
+          PACKER_EXE="${BUILD_DIR}/src/client/packer/${CFG}/bundle_packer.exe"
 
-          rm -rf package && mkdir -p package/cef
+          rm -rf package tools && mkdir -p package/cef tools
 
           # Copy CEF distribution
           CEF_ROOT_PATH="deps/cef/cef_binary_${{ inputs.cef-version }}_${{ inputs.cef-arch }}"
@@ -97,10 +98,12 @@ jobs:
           test -f "$CLIENT_DLL" || (echo "Missing $CLIENT_DLL" && exit 1)
           test -f "$LOADER_ASI" || (echo "Missing $LOADER_ASI" && exit 1)
           test -f "$RENDERER_EXE" || (echo "Missing $RENDERER_EXE" && exit 1)
+          test -f "$PACKER_EXE" || (echo "Missing $PACKER_EXE" && exit 1)
 
           cp "$CLIENT_DLL" package/cef/client.dll
           cp "$LOADER_ASI" package/cef.asi
           cp "$RENDERER_EXE" package/cef/renderer.exe
+          cp "$PACKER_EXE" tools/bundle_packer.exe
 
       - name: Compress client files
         shell: pwsh
@@ -120,3 +123,10 @@ jobs:
             package/cef/client.dll
             package/cef/renderer.exe
             package/cef.asi
+            tools/bundle_packer.exe
+
+      - name: Upload Bundle Packer Tool
+        uses: actions/upload-artifact@v4
+        with:
+          name: bundle-packer-v${{ inputs.version }}
+          path: tools/bundle_packer.exe
