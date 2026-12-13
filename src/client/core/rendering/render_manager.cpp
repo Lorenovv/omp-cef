@@ -296,26 +296,41 @@ bool RenderManager::Initialize()
     return true;
 }
 
-void RenderManager::Shutdown()
+void RenderManager::UninstallDeviceHooks() noexcept
 {
     if (!hooks_)
         return;
 
-    hooks_->Uninstall(hookNameReset);
-    hooks_->Uninstall(hookNameBeginScene);
-    hooks_->Uninstall(hookNameEndScene);
-    hooks_->Uninstall(hookNamePresent);
+    if (hooks_->IsInstalled(hookNameReset))
+        hooks_->Uninstall(hookNameReset);
+    if (hooks_->IsInstalled(hookNameBeginScene))
+        hooks_->Uninstall(hookNameBeginScene);
+    if (hooks_->IsInstalled(hookNameEndScene))
+        hooks_->Uninstall(hookNameEndScene);
+    if (hooks_->IsInstalled(hookNamePresent))
+        hooks_->Uninstall(hookNamePresent);
 
     device_hooks_installed_ = false;
     hooked_reset_addr_ = nullptr;
     hooked_begin_addr_ = nullptr;
     hooked_end_addr_ = nullptr;
     hooked_present_addr_ = nullptr;
+    hooks_installed_ms_ = 0;
 
     orig_reset_ = nullptr;
     orig_begin_scene_ = nullptr;
     orig_end_scene_ = nullptr;
     orig_present_ = nullptr;
+}
+
+void RenderManager::Shutdown()
+{
+    if (!hooks_)
+        return;
+
+    UninstallDeviceHooks();
+    hooked_unwrapped_device_ = false;
+    fallback_hook_attempted_ = false;
 
     DetachDevice();
 
@@ -344,8 +359,37 @@ void RenderManager::PollD3D() noexcept
         return;
     }
 
-    // The system Present hook captures the underlying real device. Never
-    // replace it with SA-MP's outer proxy from gGameDevice.
+    // Watchdog: if we hooked an unwrapped d3d9.dll device (e.g. due to a proxy
+    // calling SwapChain->Present or another ASI replacing the vtable), Present()
+    // may never fire on the unwrapped method. Fall back to the live game device
+    // (0xC97C28) so CEF still initializes and connects.
+    if (hooked_unwrapped_device_ &&
+        !fallback_hook_attempted_ &&
+        fast_device_.load(std::memory_order_acquire) == nullptr &&
+        hooks_installed_ms_ != 0 &&
+        (now - hooks_installed_ms_ >= 1200ULL))
+    {
+        fallback_hook_attempted_ = true;
+        LOG_WARN("[D3D9] No Present captured after 1200ms on unwrapped hooks; falling back to live game device (0xC97C28).");
+
+        UninstallDeviceHooks();
+        hooked_unwrapped_device_ = false;
+
+        constexpr uintptr_t kRwD3D9DeviceAddress = 0xC97C28;
+        IDirect3DDevice9* gameDevice = *reinterpret_cast<IDirect3DDevice9**>(kRwD3D9DeviceAddress);
+        if (gameDevice && IsReadablePointer(gameDevice, sizeof(void*)))
+        {
+            EnsureDeviceHooksInstalled(gameDevice);
+            if (device_hooks_installed_)
+            {
+                LOG_INFO("[D3D9] Fallback hooks installed from live game device (0xC97C28).");
+                return;
+            }
+        }
+
+        if (!TryInstallSystemHooks())
+            LOG_WARN("[D3D9] Fallback hook installation failed; will retry.");
+    }
 }
 
 IDirect3DDevice9* RenderManager::UnwrapToSystemD3D9Device(IDirect3DDevice9* dev) noexcept
@@ -362,15 +406,19 @@ IDirect3DDevice9* RenderManager::UnwrapToSystemD3D9Device(IDirect3DDevice9* dev)
 
     std::vector<IDirect3DDevice9*> to_scan = { dev };
 
-    // Also inspect samp.dll's underlying device pointer at offset 0x26E888
-    HMODULE hSamp = ::GetModuleHandleA("samp.dll");
-    if (hSamp)
+    // samp.dll + 0x26E888 is specific to SA-MP 0.3.7-R3; on R1 it points into
+    // unrelated code/data, so only inspect it on 0.3.7-R3.
+    if (SampAddresses::Instance().Version() == SampVersion::V037R3)
     {
-        const uintptr_t sampBase = reinterpret_cast<uintptr_t>(hSamp);
-        auto* pSampDev = reinterpret_cast<IDirect3DDevice9**>(sampBase + 0x26E888);
-        if (IsReadablePointer(pSampDev, sizeof(void*)) && *pSampDev)
+        HMODULE hSamp = ::GetModuleHandleA("samp.dll");
+        if (hSamp)
         {
-            to_scan.push_back(*pSampDev);
+            const uintptr_t sampBase = reinterpret_cast<uintptr_t>(hSamp);
+            auto* pSampDev = reinterpret_cast<IDirect3DDevice9**>(sampBase + 0x26E888);
+            if (IsReadablePointer(pSampDev, sizeof(void*)) && *pSampDev)
+            {
+                to_scan.push_back(*pSampDev);
+            }
         }
     }
 
@@ -433,6 +481,7 @@ bool RenderManager::TryInstallSystemHooks() noexcept
             EnsureDeviceHooksInstalled(realDevice);
             if (device_hooks_installed_)
             {
+                hooked_unwrapped_device_ = (realDevice != gameDevice);
                 LOG_INFO("[D3D9] Deferred system hooks installed from unwrapped real d3d9.dll device.");
                 return true;
             }
@@ -443,6 +492,7 @@ bool RenderManager::TryInstallSystemHooks() noexcept
             EnsureDeviceHooksInstalled(gameDevice);
             if (device_hooks_installed_)
             {
+                hooked_unwrapped_device_ = false;
                 LOG_INFO("[D3D9] Deferred system hooks installed from live game device (0xC97C28).");
                 return true;
             }
@@ -458,6 +508,7 @@ bool RenderManager::TryInstallSystemHooks() noexcept
 
         if (device_hooks_installed_)
         {
+            hooked_unwrapped_device_ = false;
             LOG_INFO("[D3D9] Deferred system hooks installed from dummy device.");
             return true;
         }
@@ -552,7 +603,7 @@ bool RenderManager::ConvertScreenYValueToBaseYValue(float screen, float& base) c
     return true;
 }
 
-bool RenderManager::IsGameDeviceCandidate(const D3DPRESENT_PARAMETERS* pp, HWND presentHwnd) const noexcept
+bool RenderManager::IsGameDeviceCandidate(IDirect3DDevice9* device, const D3DPRESENT_PARAMETERS* pp, HWND presentHwnd) const noexcept
 {
     // If we know the game hwnd, we filter strictly to avoid capturing overlay/helper devices.
     if (!game_hwnd_)
@@ -568,6 +619,13 @@ bool RenderManager::IsGameDeviceCandidate(const D3DPRESENT_PARAMETERS* pp, HWND 
 
     if (pp && pp->hDeviceWindow && pp->hDeviceWindow == game_hwnd_)
         return true;
+
+    if (device)
+    {
+        D3DDEVICE_CREATION_PARAMETERS cp{};
+        if (SUCCEEDED(device->GetCreationParameters(&cp)) && cp.hFocusWindow && cp.hFocusWindow == game_hwnd_)
+            return true;
+    }
 
     return false;
 }
@@ -587,7 +645,7 @@ bool RenderManager::TryCaptureDeviceFromPresent(IDirect3DDevice9* device, HWND p
     D3DPRESENT_PARAMETERS pp{};
     (void)TryGetPresentParameters(device, pp);
 
-    if (!IsGameDeviceCandidate(&pp, presentHwnd))
+    if (!IsGameDeviceCandidate(device, &pp, presentHwnd))
         return false;
 
     // Upgrade / switch to this device
@@ -680,6 +738,7 @@ void RenderManager::EnsureDeviceHooksInstalled(IDirect3DDevice9* device) noexcep
     orig_present_ = reinterpret_cast<Present_t>(hooks_->GetOriginal(hookNamePresent));
 
     device_hooks_installed_ = true;
+    hooks_installed_ms_ = ::GetTickCount64();
 
     LOG_INFO("[D3D9] Hooks installed: Reset={}, BeginScene={}, EndScene={}, Present={}",
         addrReset, addrBegin, addrEnd, addrPresent);

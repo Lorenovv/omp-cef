@@ -77,6 +77,9 @@ void __fastcall NetGameHook::Hook_ProcessGameStuff(void* pThis, void* /*_edx*/)
 
     s_orig_(pThis);
 
+    if (s_self_->OnMainLoopTick)
+        s_self_->OnMainLoopTick();
+
     if (!s_self_->session_active_.load())
         return;
 

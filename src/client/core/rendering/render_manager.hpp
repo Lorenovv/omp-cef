@@ -97,8 +97,9 @@ private:
     bool TryCaptureDeviceFromPresent(IDirect3DDevice9* device, HWND presentHwnd) noexcept;
 
     void EnsureDeviceHooksInstalled(IDirect3DDevice9* device) noexcept;
+    void UninstallDeviceHooks() noexcept;
 
-    bool IsGameDeviceCandidate(const D3DPRESENT_PARAMETERS* pp, HWND presentHwnd) const noexcept;
+    bool IsGameDeviceCandidate(IDirect3DDevice9* device, const D3DPRESENT_PARAMETERS* pp, HWND presentHwnd) const noexcept;
     void RedrawSampUI(IDirect3DDevice9* device) noexcept;
 
     static IDirect3DDevice9* UnwrapToSystemD3D9Device(IDirect3DDevice9* dev) noexcept;
@@ -151,6 +152,9 @@ private:
     EndScene_t orig_end_scene_ = nullptr;
     Present_t orig_present_ = nullptr;
 
-    // Poll throttling
+    // Poll throttling & unwrapped fallback watchdog
     uint64_t last_poll_ms_ = 0;
+    uint64_t hooks_installed_ms_ = 0;
+    bool hooked_unwrapped_device_ = false;
+    bool fallback_hook_attempted_ = false;
 };

@@ -27,6 +27,7 @@ public:
 
     // CefClient overrides
     CefRefPtr<CefLifeSpanHandler> GetLifeSpanHandler() override { return this; };
+    CefRefPtr<CefLoadHandler> GetLoadHandler() override { return this; }
     CefRefPtr<CefRequestHandler> GetRequestHandler() override { return this; }
     CefRefPtr<CefRenderHandler> GetRenderHandler() override { return this; }
     CefRefPtr<CefDisplayHandler> GetDisplayHandler() override { return this; }
@@ -39,6 +40,10 @@ public:
 
     // CefLifeSpanHandler overrides
     void OnAfterCreated(CefRefPtr<CefBrowser> browser) override;
+
+    // CefLoadHandler overrides
+    void OnLoadEnd(CefRefPtr<CefBrowser> browser, CefRefPtr<CefFrame> frame, int httpStatusCode) override;
+    void OnLoadError(CefRefPtr<CefBrowser> browser, CefRefPtr<CefFrame> frame, ErrorCode errorCode, const CefString& errorText, const CefString& failedUrl) override;
 
     // CefRenderHandler overrides
     void GetViewRect(CefRefPtr<CefBrowser> browser, CefRect& rect) override;

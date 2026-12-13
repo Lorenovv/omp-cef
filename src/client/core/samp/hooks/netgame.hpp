@@ -1,5 +1,8 @@
 #pragma once
 
+#include <atomic>
+#include <functional>
+
 class HookManager;
 class ResourceManager;
 
@@ -14,6 +17,7 @@ public:
     void SetSessionActive(bool active);
     bool IsSessionActive() const { return session_active_.load(); }
 
+    std::function<void()> OnMainLoopTick;
     std::function<void()> OnProcessGameStuffTick;
 
 private:

@@ -1021,6 +1021,7 @@ void BrowserManager::ReloadBrowser(int id, bool ignoreCache)
     {
         if (inst->browser)
         {
+            inst->main_frame_loaded.store(false, std::memory_order_release);
             ignoreCache ? inst->browser->ReloadIgnoreCache() : inst->browser->Reload();
             LOG_DEBUG("[CEF] Reloading browser with ID {}.", id);
         }
@@ -1049,6 +1050,7 @@ void BrowserManager::LoadUrl(int id, const std::string& url)
         return;
     }
 
+    inst->main_frame_loaded.store(false, std::memory_order_release);
     frame->LoadURL(url);
 
     LOG_DEBUG("[CEF] Loading URL in browser ID {}: {}", id, url);
@@ -1191,6 +1193,14 @@ void BrowserManager::OnBrowserClosed(int id)
     player_stats_poll_.erase(id);
     pending_.erase(id);
     browsers_.erase(id);
+}
+
+void BrowserManager::SetMainFrameLoaded(int id, bool loaded)
+{
+    if (auto* inst = GetBrowserInstance(id))
+    {
+        inst->main_frame_loaded.store(loaded, std::memory_order_release);
+    }
 }
 
 void BrowserManager::ClearPendingPaint(int id)

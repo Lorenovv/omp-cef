@@ -43,6 +43,12 @@ public:
         std::vector<Argument> args;
     };
 
+    struct PendingFocus
+    {
+        int browserId = -1;
+        bool focused = false;
+    };
+
 public:
     App(NetworkManager& network,
         BrowserManager& browser,
@@ -96,6 +102,7 @@ private:
     bool flushed_once_ = false;
     std::vector<PendingCreate> pending_creates_;
     std::vector<PendingEmit> pending_emits_;
+    std::vector<PendingFocus> pending_focus_;
 
     bool pending_clear_chat_ = false;
 };

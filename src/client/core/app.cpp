@@ -24,6 +24,9 @@ static bool SendEmitToBrowser(BrowserManager& browserManager, int browserId, con
     if (!instance)
         return false;
 
+    if (!instance->main_frame_loaded.load(std::memory_order_acquire))
+        return false;
+
     CefRefPtr<CefBrowser> browser = instance->browser;
     if (!browser)
         return false;
@@ -92,6 +95,7 @@ void App::ResetSession()
     // Clear pending actions
     pending_creates_.clear();
     pending_emits_.clear();
+    pending_focus_.clear();
     flushed_once_ = false;
     pending_clear_chat_ = false;
 
@@ -136,6 +140,26 @@ void App::FlushPendingIfReady()
                 browser_.CreateWorld2DBrowser(crate.id, crate.url, crate.worldX, crate.worldY, crate.worldZ, crate.width, crate.height, crate.offsetZ, crate.pivotX, crate.pivotY);
             }
         }
+    }
+
+    if (!pending_focus_.empty())
+    {
+        std::vector<PendingFocus> remaining_focus;
+        remaining_focus.reserve(pending_focus_.size());
+
+        for (const auto& pf : pending_focus_)
+        {
+            if (browser_.GetBrowserInstance(pf.browserId))
+            {
+                browser_.FocusBrowser(pf.browserId, pf.focused);
+            }
+            else
+            {
+                remaining_focus.push_back(pf);
+            }
+        }
+
+        pending_focus_ = std::move(remaining_focus);
     }
 
     if (!pending_emits_.empty())
@@ -437,6 +461,14 @@ void App::OnPacketReceived(const NetworkPacket& packet)
                 const int id = event.args[0].intValue;
 
                 RemovePendingCreate(id);
+                pending_focus_.erase(
+                    std::remove_if(pending_focus_.begin(), pending_focus_.end(),
+                        [id](const PendingFocus& pf) { return pf.browserId == id; }),
+                    pending_focus_.end());
+                pending_emits_.erase(
+                    std::remove_if(pending_emits_.begin(), pending_emits_.end(),
+                        [id](const PendingEmit& pe) { return pe.browserId == id; }),
+                    pending_emits_.end());
 
                 browser_.DestroyBrowser(id);
             }
@@ -451,7 +483,20 @@ void App::OnPacketReceived(const NetworkPacket& packet)
                 int browserId = event.args[0].intValue;
                 bool toggle = event.args[1].boolValue;
 
-                browser_.FocusBrowser(browserId, toggle);
+                pending_focus_.erase(
+                    std::remove_if(pending_focus_.begin(), pending_focus_.end(),
+                        [browserId](const PendingFocus& pf) { return pf.browserId == browserId; }),
+                    pending_focus_.end());
+
+                if (!ResourcesReady() || !browser_.GetBrowserInstance(browserId))
+                {
+                    pending_focus_.push_back(PendingFocus{ browserId, toggle });
+                    LOG_INFO("[CEF] FocusBrowser(id={}, focus={}) queued (browser not created yet).", browserId, toggle);
+                }
+                else
+                {
+                    browser_.FocusBrowser(browserId, toggle);
+                }
             }
             else if (event.name == CefEvent::Server::LoadUrl && event.args.size() >= 2)
             {
@@ -565,10 +610,12 @@ void App::OnPacketReceived(const NetworkPacket& packet)
             const int browserId = event.browserId;
             const std::string& eventName = event.name;
 
-            auto* browser = browser_.GetBrowserInstance(browserId);
-            if (browser)
+            const bool hasQueuedForBrowser = std::any_of(
+                pending_emits_.begin(), pending_emits_.end(),
+                [browserId](const PendingEmit& pe) { return pe.browserId == browserId; });
+
+            if (!hasQueuedForBrowser && SendEmitToBrowser(browser_, browserId, eventName, event.args))
             {
-				SendEmitToBrowser(browser_, browserId, eventName, event.args);
                 LOG_DEBUG("[CEF] EmitEvent {} sent to browser {} with {} args", eventName.c_str(), browserId, event.args.size());
             }
             else
@@ -579,7 +626,7 @@ void App::OnPacketReceived(const NetworkPacket& packet)
                 pending_emit.args = event.args;
                 pending_emits_.push_back(std::move(pending_emit));
 
-                LOG_INFO("[CEF] EmitEvent '{}' queued for browser {} (not created yet).", eventName.c_str(), browserId);
+                LOG_INFO("[CEF] EmitEvent '{}' queued for browser {} (not ready yet).", eventName.c_str(), browserId);
             }
 
             break;
