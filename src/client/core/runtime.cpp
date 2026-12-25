@@ -245,6 +245,15 @@ bool Runtime::Start()
 		return true;
 	}
 
+	netgame_hook_->OnMainLoopTick = [this]() {
+		if (!RenderManager::Instance().GetDevice())
+		{
+			RenderManager::Instance().PollD3D();
+			if (gta_)
+				gta_->PumpMainThreadCallbacks();
+		}
+	};
+
 	network_->SetSessionActiveHandler([this](bool active) {
 		if (netgame_hook_)
 			netgame_hook_->SetSessionActive(active);
@@ -371,12 +380,6 @@ void Runtime::FinalizeInitialization(HWND hwnd)
 
     RenderManager::Instance().SetGameWindow(hwnd);
     LOG_INFO("[Runtime] Initialization finalized.");
-
-    if (browser_)
-    {
-        LOG_INFO("[Runtime] Pre-warming UI browser (id=9101)...");
-        browser_->CreateBrowser(9101, "http://cef/ui/index.html", false, true, 0.0f, 0.0f);
-    }
 }
 
 void Runtime::Stop()

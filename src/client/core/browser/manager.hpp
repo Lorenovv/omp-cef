@@ -73,6 +73,7 @@ struct BrowserInstance
     bool visible = true;
     bool controls_chat_input = true;
     bool closing = false;
+    std::atomic<bool> main_frame_loaded{ false };
 
     std::atomic<bool> clear_texture{ false };
 
@@ -171,6 +172,7 @@ public:
     // Callbacks from BrowserClient
     void OnBrowserCreated(int id, CefRefPtr<CefBrowser> browser);
     void OnBrowserClosed(int id);
+    void SetMainFrameLoaded(int id, bool loaded);
     void OnPaint(int id, const void* buffer, int w, int h, const cef_rect_t* dirtyRects, size_t dirtyRectCount);
 
     void RequestTextureClear(int id);
@@ -219,6 +221,7 @@ private:
     void ClearPendingPaint(int id);
     void RestoreBrowserTextures();
     void RequestVisibleBrowsersRepaint();
+    void NotifyBrowserViewReady(int id);
     void SendExternalBeginFrames();
     void DispatchExternalBeginFramesOnUi();
 

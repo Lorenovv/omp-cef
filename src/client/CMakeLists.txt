@@ -45,3 +45,4 @@ endif()
 add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/core) # client.dll
 add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/loader) # cef.asi
 add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/renderer) # renderer.exe
+add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/packer) # bundle_packer.exe

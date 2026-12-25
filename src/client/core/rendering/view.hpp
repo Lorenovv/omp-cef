@@ -16,6 +16,8 @@ public:
 
     void Create(int width, int height);
     void Resize(int width, int height);
+    // Seeds rect dimensions on the UI thread before the D3D9 texture is created on the main thread.
+    void SetInitialDimensions(int width, int height) noexcept;
 
     // Updates the texture using CEF dirty rectangles for optimized partial updates
     void UpdateTexture(const uint8_t* data, const cef_rect_t* dirtyRects, size_t count);

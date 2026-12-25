@@ -130,6 +130,32 @@ void BrowserClient::OnAfterCreated(CefRefPtr<CefBrowser> browser)
     browser->GetMainFrame()->ExecuteJavaScript(control_chat_js_script, browser->GetMainFrame()->GetURL(), 0);
 }
 
+void BrowserClient::OnLoadEnd(CefRefPtr<CefBrowser> /*browser*/,
+                              CefRefPtr<CefFrame> frame,
+                              int /*httpStatusCode*/)
+{
+    CEF_REQUIRE_UI_THREAD();
+    if (frame && frame->IsMain())
+    {
+        manager_.SetMainFrameLoaded(browserId_, true);
+    }
+}
+
+void BrowserClient::OnLoadError(CefRefPtr<CefBrowser> /*browser*/,
+                                CefRefPtr<CefFrame> frame,
+                                ErrorCode errorCode,
+                                const CefString& errorText,
+                                const CefString& failedUrl)
+{
+    CEF_REQUIRE_UI_THREAD();
+    if (frame && frame->IsMain() && errorCode != ERR_ABORTED)
+    {
+        LOG_WARN("[CEF] Main frame load error (browserId={}, code={}, url={}, err={})",
+            browserId_, (int)errorCode, failedUrl.ToString(), errorText.ToString());
+        manager_.SetMainFrameLoaded(browserId_, true);
+    }
+}
+
 void BrowserClient::GetViewRect(CefRefPtr<CefBrowser> /*browser*/, CefRect& rect)
 {
     rect = manager_.GetBrowserInstance(browserId_)->view.rect();
@@ -274,6 +300,7 @@ bool BrowserClient::OnBeforeBrowse(CefRefPtr<CefBrowser> browser,
     if (frame && frame->IsMain() &&
         StripFragment(frame->GetURL().ToString()) != StripFragment(url))
     {
+        manager_.SetMainFrameLoaded(browserId_, false);
         manager_.RequestTextureClear(browserId_);
     }
 
@@ -376,6 +403,15 @@ void BrowserClient::OnAudioStreamError(CefRefPtr<CefBrowser> /*browser*/, const 
 {
     LOG_ERROR("[CEF] AudioStreamError | browserId={} | message={}", browserId_, message.ToString().c_str());
     audio_.RemoveStream(browserId_);
+}
+
+void BrowserClient::OnBeforeContextMenu(CefRefPtr<CefBrowser> /*browser*/,
+                                        CefRefPtr<CefFrame> /*frame*/,
+                                        CefRefPtr<CefContextMenuParams> /*params*/,
+                                        CefRefPtr<CefMenuModel> model)
+{
+    if (model)
+        model->Clear();
 }
 
 bool BrowserClient::OnConsoleMessage(CefRefPtr<CefBrowser> browser,

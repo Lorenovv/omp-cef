@@ -10,12 +10,24 @@
 #include "network/network_manager.hpp"
 #include "system/logger.hpp"
 #include "shared/crypto.hpp"
+#include "shared/mpak.hpp"
 #include "shared/utils.hpp"
 #include "ui/download_dialog.hpp"
 
-static const std::vector<uint8_t> DEFAULT_MASTER_KEY = {
-	'T', 'h', 'i', 's', 'I', 's', 'A', '1', '6', 'B', 'y', 't', 'e', 'K', 'e', 'y'
-};
+static bool IsCodeOrMarkupExtension(const std::string& path)
+{
+	const size_t dot = path.rfind('.');
+	if (dot == std::string::npos)
+		return false;
+
+	std::string ext = path.substr(dot);
+	std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) {
+		return static_cast<char>(std::tolower(c));
+	});
+
+	return ext == ".html" || ext == ".htm" || ext == ".js" || ext == ".mjs" ||
+		ext == ".css" || ext == ".json" || ext == ".xml" || ext == ".svg";
+}
 
 // Reads a loose file from disk into a byte buffer.
 // Returns false if the file cannot be opened or read (e.g. missing), which is
@@ -75,7 +87,8 @@ void ResourceManager::Initialize()
 		}
 		LOG_INFO("[ResourceManager] Local build assets root: {}", local_resources_path_);
 
-		// Check for Dev Mode folder: <game_dir>/cef_dev/
+#ifndef NDEBUG
+		// Check for Dev Mode folder: <game_dir>/cef_dev/ (Debug builds only)
 		std::filesystem::path dev_root = std::filesystem::path(game_dir) / "cef_dev";
 		if (std::filesystem::is_directory(dev_root))
 		{
@@ -88,12 +101,7 @@ void ResourceManager::Initialize()
 			}
 			LOG_INFO("[ResourceManager] DEV MODE ACTIVE! Overriding resources from: {}", dev_resources_path_);
 		}
-
-		if (master_key_.empty())
-		{
-			master_key_ = DEFAULT_MASTER_KEY;
-		}
-		LoadLocalBuildPaks();
+#endif
 	}
 }
 
@@ -117,20 +125,33 @@ void ResourceManager::OnConnect(const std::string& ip, uint16_t port)
 
 void ResourceManager::OnDisconnect()
 {
-	std::lock_guard<std::mutex> lock(download_mutex_);
+	{
+		std::lock_guard<std::mutex> lock(download_mutex_);
 
-	state_ = DownloadState::IDLE;
-	server_manifest_ = nlohmann::json{};
-	download_progress_.clear();
-	assembling_files_.clear();
+		state_ = DownloadState::IDLE;
+		server_manifest_ = nlohmann::json{};
+		download_progress_.clear();
+		assembling_files_.clear();
+	}
+
+	{
+		std::lock_guard<std::mutex> lock(vfs_mutex_);
+		loaded_resources_vfs_.clear();
+	}
+
+	mpak_detail::SecureClear(master_key_);
 }
 
 void ResourceManager::SetMasterKey(const std::vector<uint8_t>& key)
 {
 	bool changed = (master_key_ != key);
 	master_key_ = key;
-	if (changed)
+	if (changed && !master_key_.empty())
 	{
+		{
+			std::lock_guard<std::mutex> lock(vfs_mutex_);
+			loaded_resources_vfs_.clear();
+		}
 		LoadLocalBuildPaks();
 	}
 }
@@ -431,67 +452,106 @@ bool ResourceManager::LoadPakIntoVFS(const std::string& resourceName, const std:
 		return false;
 	}
 
-	mz_zip_archive zip{};
-	if (!mz_zip_reader_init_file(&zip, pakPath.c_str(), 0))
-	{
-		LOG_ERROR("[ResourceManager] Failed to open PAK file: {}", pakPath);
-		return false;
-	}
-
-	const mz_uint num_files = mz_zip_reader_get_num_files(&zip);
-	LOG_DEBUG("[ResourceManager] Loading PAK with {} files from {}", num_files, pakPath);
-
 	VirtualFileSystem vfs;
 	std::map<std::string, VirtualFileSystem> multi_vfs;
 
-	for (mz_uint i = 0; i < num_files; ++i)
+	std::vector<uint8_t> raw_pak;
+	if (!ReadLocalFileBytes(pakPath, raw_pak))
 	{
-		mz_zip_archive_file_stat file_stat;
-		if (!mz_zip_reader_file_stat(&zip, i, &file_stat))
-			continue;
+		LOG_ERROR("[ResourceManager] Failed to read PAK file: {}", pakPath);
+		return false;
+	}
 
-		size_t uncomp_size = 0;
-		void* p = mz_zip_reader_extract_to_heap(&zip, i, &uncomp_size, 0);
-		if (!p)
+	if (IsMpakContainer(raw_pak))
+	{
+		std::vector<MpakEntry> entries;
+		const bool ok = DecodeMpakArchive(raw_pak, master_key_, entries);
+		mpak_detail::SecureClear(raw_pak);
+
+		if (!ok)
 		{
-			LOG_WARN("[ResourceManager] Failed to extract file '{}' from PAK", file_stat.m_filename);
-			continue;
+			LOG_ERROR("[ResourceManager] Failed to decrypt/verify MPAK '{}' (invalid key or corrupted container)", pakPath);
+			return false;
 		}
 
-		std::vector<uint8_t> entry_data(static_cast<uint8_t*>(p), static_cast<uint8_t*>(p) + uncomp_size);
-		mz_free(p);
+		LOG_DEBUG("[ResourceManager] Loading encrypted MPAK with {} files from {}", entries.size(), pakPath);
 
-		std::vector<uint8_t> decoded;
-		if (!DecodeResourceEntry(entry_data, master_key_, decoded))
+		for (auto& entry : entries)
 		{
-			LOG_WARN("[ResourceManager] Failed to decode file '{}'", file_stat.m_filename);
-			continue;
-		}
+			std::string filename = std::move(entry.path);
+			std::replace(filename.begin(), filename.end(), '\\', '/');
 
-		std::string filename = file_stat.m_filename;
-		std::replace(filename.begin(), filename.end(), '\\', '/');
-
-		if (resourceName == "bundle")
-		{
-			size_t slash = filename.find('/');
-			if (slash != std::string::npos)
+			if (resourceName == "bundle")
 			{
-				std::string res = filename.substr(0, slash);
-				std::string path = filename.substr(slash + 1);
-				multi_vfs[res][path] = std::move(decoded);
+				size_t slash = filename.find('/');
+				if (slash != std::string::npos)
+				{
+					std::string res = filename.substr(0, slash);
+					std::string path = filename.substr(slash + 1);
+					multi_vfs[res][path] = std::move(entry.data);
+				}
+				else
+				{
+					vfs[filename] = std::move(entry.data);
+				}
 			}
 			else
 			{
-				vfs[filename] = std::move(decoded);
+				vfs[filename] = std::move(entry.data);
 			}
 		}
-		else
+	}
+	else
+	{
+		mpak_detail::SecureClear(raw_pak);
+
+		if (resourceName == "bundle")
 		{
+			LOG_ERROR("[ResourceManager] Rejected unencrypted/legacy bundle '{}' (MPAK format required)", pakPath);
+			return false;
+		}
+
+		mz_zip_archive zip{};
+		if (!mz_zip_reader_init_file(&zip, pakPath.c_str(), 0))
+		{
+			LOG_ERROR("[ResourceManager] Failed to open PAK file: {}", pakPath);
+			return false;
+		}
+
+		const mz_uint num_files = mz_zip_reader_get_num_files(&zip);
+		LOG_DEBUG("[ResourceManager] Loading legacy ZIP PAK with {} files from {}", num_files, pakPath);
+
+		for (mz_uint i = 0; i < num_files; ++i)
+		{
+			mz_zip_archive_file_stat file_stat;
+			if (!mz_zip_reader_file_stat(&zip, i, &file_stat))
+				continue;
+
+			size_t uncomp_size = 0;
+			void* p = mz_zip_reader_extract_to_heap(&zip, i, &uncomp_size, 0);
+			if (!p)
+			{
+				LOG_WARN("[ResourceManager] Failed to extract file '{}' from PAK", file_stat.m_filename);
+				continue;
+			}
+
+			std::vector<uint8_t> entry_data(static_cast<uint8_t*>(p), static_cast<uint8_t*>(p) + uncomp_size);
+			mz_free(p);
+
+			std::vector<uint8_t> decoded;
+			if (!DecodeResourceEntry(entry_data, master_key_, decoded))
+			{
+				LOG_WARN("[ResourceManager] Failed to decode file '{}'", file_stat.m_filename);
+				continue;
+			}
+
+			std::string filename = file_stat.m_filename;
+			std::replace(filename.begin(), filename.end(), '\\', '/');
 			vfs[filename] = std::move(decoded);
 		}
-	}
 
-	mz_zip_reader_end(&zip);
+		mz_zip_reader_end(&zip);
+	}
 
 	{
 		std::lock_guard<std::mutex> lock(vfs_mutex_);
@@ -524,7 +584,8 @@ bool ResourceManager::GetFileContent(const std::string& resourceName,
 	const std::string& internalPath,
 	std::vector<uint8_t>& outContent)
 {
-	// 0. Dev Mode override (<game_dir>/cef_dev/<resourceName>/<internalPath>)
+#ifndef NDEBUG
+	// 0. Dev Mode override (<game_dir>/cef_dev/<resourceName>/<internalPath>) - Debug builds only
 	if (!dev_resources_path_.empty() &&
 		resourceName.find("..") == std::string::npos &&
 		internalPath.find("..") == std::string::npos)
@@ -536,39 +597,44 @@ bool ResourceManager::GetFileContent(const std::string& resourceName,
 			return true;
 		}
 	}
+#endif
 
-	// 1. Local build loose files (<game_dir>/cef/<resourceName>/<internalPath>)
-	// Serves loose unencrypted assets (e.g. open PNG/JPG images)
+	// 1. In-Memory VFS (Loaded from encrypted MPAK / server .pak)
+	{
+		std::lock_guard<std::mutex> lock(vfs_mutex_);
+
+		auto it = loaded_resources_vfs_.find(resourceName);
+		if (it != loaded_resources_vfs_.end())
+		{
+			auto& vfs = it->second;
+			auto file_it = vfs.find(internalPath);
+			if (file_it != vfs.end())
+			{
+				outContent = file_it->second;
+				return true;
+			}
+		}
+	}
+
+	// 2. Local build loose files (<game_dir>/cef/<resourceName>/<internalPath>)
+	// In Release builds, only non-code assets (images/audio/fonts) can be served loosely.
 	if (!local_resources_path_.empty() &&
 		resourceName.find("..") == std::string::npos &&
 		internalPath.find("..") == std::string::npos)
 	{
-		const std::string local_path = local_resources_path_ + resourceName + "/" + internalPath;
-		if (ReadLocalFileBytes(local_path, outContent))
+#ifdef NDEBUG
+		if (!IsCodeOrMarkupExtension(internalPath))
+#endif
 		{
-			LOG_DEBUG("[ResourceManager] Served '{}/{}' from local build folder", resourceName, internalPath);
-			return true;
+			const std::string local_path = local_resources_path_ + resourceName + "/" + internalPath;
+			if (ReadLocalFileBytes(local_path, outContent))
+			{
+				LOG_DEBUG("[ResourceManager] Served '{}/{}' from local build folder", resourceName, internalPath);
+				return true;
+			}
 		}
 	}
 
-	// 2. In-Memory VFS (Loaded from local .pak files or server .pak)
-	std::lock_guard<std::mutex> lock(vfs_mutex_);
-
-	auto it = loaded_resources_vfs_.find(resourceName);
-	if (it == loaded_resources_vfs_.end())
-	{
-		LOG_WARN("[ResourceManager] Resource '{}' not found in VFS", resourceName);
-		return false;
-	}
-
-	auto& vfs = it->second;
-	auto file_it = vfs.find(internalPath);
-	if (file_it == vfs.end())
-	{
-		LOG_WARN("[ResourceManager] File '{}' not found in resource '{}'", internalPath, resourceName);
-		return false;
-	}
-
-	outContent = file_it->second;
-	return true;
+	LOG_WARN("[ResourceManager] File '{}' not found in resource '{}'", internalPath, resourceName);
+	return false;
 }

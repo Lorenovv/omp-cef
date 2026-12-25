@@ -31,6 +31,15 @@ void View::Create(int width, int height)
     active_ = true;
 }
 
+void View::SetInitialDimensions(int width, int height) noexcept
+{
+    if (width > 0 && height > 0)
+    {
+        width_ = width;
+        height_ = height;
+    }
+}
+
 void View::Resize(int width, int height)
 {
     if (!active_) 
